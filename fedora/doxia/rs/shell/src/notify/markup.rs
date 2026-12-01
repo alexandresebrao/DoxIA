@@ -62,30 +62,37 @@ fn text_markup(text: &str) -> String {
   out + &escape(rest)
 }
 
-// Chromium-family senders lead the body with the site's address.
-fn drop_leading_site(body: &str) -> String {
+// Chromium-family senders lead the body with the site's address: that site
+// and the body after it.
+fn split_leading_site(body: &str) -> Option<(&str, &str)> {
   let trimmed = body.trim_start();
   let (first, rest) = match trimmed.find(char::is_whitespace) {
     Some(i) => (&trimmed[..i], &trimmed[i..]),
     None => (trimmed, ""),
   };
-  let link_text = if first.to_lowercase().starts_with("<a") {
+  if first.to_lowercase().starts_with("<a") {
     // <a href=…>example.com</a> as the first thing.
-    match trimmed.find("</a>").or_else(|| trimmed.find("</A>")) {
-      Some(end) => {
-        let open_end = trimmed.find('>').unwrap_or(0);
-        let text = &trimmed[open_end + 1..end];
-        if looks_like_site(text.trim()) {
-          return trimmed[end + 4..].trim_start().to_string();
-        }
-        return body.to_string();
-      }
-      None => return body.to_string(),
-    }
-  } else {
-    first
-  };
-  if !rest.is_empty() && looks_like_site(link_text) { rest.trim_start().to_string() } else { body.to_string() }
+    let end = trimmed.find("</a>").or_else(|| trimmed.find("</A>"))?;
+    let open_end = trimmed.find('>').unwrap_or(0);
+    let text = trimmed.get(open_end + 1..end)?.trim();
+    return looks_like_site(text).then(|| (text, trimmed[end + 4..].trim_start()));
+  }
+  (!rest.is_empty() && looks_like_site(first)).then(|| (first, rest.trim_start()))
+}
+
+fn drop_leading_site(body: &str) -> String {
+  split_leading_site(body).map_or_else(|| body.to_string(), |(_, rest)| rest.to_string())
+}
+
+// The host of the site a Chromium-family notification came from
+// ("chat.google.com"), or "" when there is none.
+pub fn chromium_site(raw: &str, app: &str, app_icon: &str) -> String {
+  if !is_chromium(app, app_icon) {
+    return String::new();
+  }
+  let Some((site, _)) = split_leading_site(raw) else { return String::new() };
+  let site = site.strip_prefix("https://").or_else(|| site.strip_prefix("http://")).unwrap_or(site);
+  site.split(['/', ':']).next().unwrap_or("").to_lowercase()
 }
 
 fn looks_like_site(s: &str) -> bool {
@@ -218,6 +225,16 @@ mod tests {
     assert_eq!(body("web.whatsapp.com Oi, tudo bem?", "Google Chrome", "").markup, "Oi, tudo bem?");
     assert_eq!(body("<a href=\"https://mail.google.com\">mail.google.com</a> Nova mensagem", "chromium", "").markup, "Nova mensagem");
     assert_eq!(body("Só texto", "chromium", "").markup, "Só texto");
+  }
+
+  #[test]
+  fn chromium_site_host() {
+    let chat = "<a href=\"https://chat.google.com/\">chat.google.com</a>\n\nKplace ERP Atualizado";
+    assert_eq!(chromium_site(chat, "Google Chrome", ""), "chat.google.com");
+    assert_eq!(chromium_site("<a href=\"https://chat.google.com/\">chat.google.com</a>", "Google Chrome", ""), "chat.google.com");
+    assert_eq!(chromium_site("web.whatsapp.com Oi", "Brave", ""), "web.whatsapp.com");
+    assert_eq!(chromium_site(chat, "kitty", ""), "");
+    assert_eq!(chromium_site("Só texto", "Google Chrome", ""), "");
   }
 
   #[test]

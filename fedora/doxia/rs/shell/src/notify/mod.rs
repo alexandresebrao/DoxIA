@@ -78,12 +78,14 @@ struct Popup {
 
 // Who sent a live notification, for a click to reach it: its "default"
 // action, its desktop entry hint and its bus name (whose process owns its
-// windows, unless it sits behind a Flatpak or portal proxy).
+// windows, unless it sits behind a Flatpak or portal proxy), and for a
+// browser the site it came from (whose installed web app has its own window).
 #[derive(Clone, Default)]
 struct Sender {
   default_action: bool,
   desktop_entry: String,
   bus_name: String,
+  web_site: String,
 }
 
 thread_local! {
@@ -315,6 +317,7 @@ impl Notifications {
       default_action: actions.chunks(2).any(|pair| pair[0] == "default"),
       desktop_entry: hint_str("desktop-entry"),
       bus_name: bus_name.to_string(),
+      web_site: markup::chromium_site(&body, &app, &app_icon),
     };
 
     // A replaces_id that names a live (not restored) popup keeps its identity.
@@ -738,6 +741,9 @@ fn focus_app(app: &str, sender: Sender, delay_ms: u64) {
     }
     if !sender.desktop_entry.is_empty() {
       argv.extend(["--desktop-entry".to_string(), sender.desktop_entry]);
+    }
+    if !sender.web_site.is_empty() {
+      argv.extend(["--web-site".to_string(), sender.web_site]);
     }
     if delay_ms > 0 {
       argv.push("--if-unfocused".into());
