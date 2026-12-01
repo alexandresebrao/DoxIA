@@ -12,8 +12,8 @@
 
 set -euo pipefail
 
-version=0.12.10
-sha256=dc757450a19dde337880275b10278b251beb47f1e68ddd842d1693e628469933
+version=0.12.11
+sha256=f7da2c06943b68a176bf446d663dd42d8fb45018d8a743a239a8c8f48a4b86c5
 name="doxia-rs-$version-$(uname -m)"
 url="https://github.com/alexandresebrao/DoxIA/releases/download/doxia-rs-$version/$name.tar.gz"
 stamp=/usr/local/share/doxia/rs.sha256
