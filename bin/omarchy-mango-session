@@ -30,6 +30,17 @@ else
   rm -f "$STATE_DIR/hyperv.conf"
 fi
 
+# A display left over from the previous session would make mango start as a
+# client of a compositor that no longer exists ("Could not connect to remote
+# display"), and the login falls back to the greeter. This happens when you log
+# in again while the old session's systemd user manager is still shutting down
+# and still holds that session's WAYLAND_DISPLAY. This script always runs on a
+# VT, so a display set here is never one to nest in. Drop it from the systemd
+# activation environment too, so units waiting for WAYLAND_DISPLAY wait for
+# mango's (uwsm finalize exports it).
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
+systemctl --user unset-environment WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY 2>/dev/null
+
 # Omarchy's compose sequences (omarchy-restart-xcompose writes the file).
 export XCOMPOSEFILE="$HOME/.XCompose"
 
