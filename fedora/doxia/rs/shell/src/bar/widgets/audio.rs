@@ -2,7 +2,8 @@
 // steps the volume by 5% with the OSD, a right click mutes everything. Its
 // panel: the volume's name ("Sussurro" .. "Sala de concerto") over a switch
 // that mutes output and input, the output slider and its devices, the
-// input slider and its devices, and each app's stream with its own slider.
+// input slider and its devices (each section with its own mute button),
+// and each app's stream with its own slider.
 // The volume slider moves the sink omarchy-audio-output-sink names (the
 // speaker tuning's filter, when there is one); devices
 // omarchy-audio-sink-availability reports as unplugged are left out.
@@ -385,12 +386,32 @@ fn build_panel(
   }
   body.append(&ui::separator());
 
-  let section_head = |title: &str| {
+  // A section's title, and at the end the mute button of node `id` (its
+  // glyph from `glyph(muted)`) and the percent label.
+  let section_head = |title: &str, id: Option<u32>, glyph: fn(bool) -> &'static str, tip: (&'static str, &'static str)| {
     let head = gtk::CenterBox::new();
     head.set_start_widget(Some(&ui::section(title)));
+    let end = ui::hbox(space(8.0));
     let p = ui::label("", "audio-percent");
     p.set_margin_end(space(6.0));
-    head.set_end_widget(Some(&p));
+    if let Some(id) = id {
+      let pw_m = pw.clone();
+      let b = ui::action(glyph(false), tip.0, move || {
+        if let Some(n) = node_in(&pw_m.snapshot(), id) {
+          pipewire::set_mute(id, !n.muted);
+        }
+      });
+      end.append(&b);
+      up(Box::new(move |snap| {
+        if let Some(n) = node_in(snap, id) {
+          b.set_text(glyph(n.muted));
+          b.set_opacity(if n.muted { 0.5 } else { 1.0 });
+          b.set_tooltip_text(Some(if n.muted { tip.1 } else { tip.0 }));
+        }
+      }));
+    }
+    end.append(&p);
+    head.set_end_widget(Some(&end));
     (head, p)
   };
   // A volume slider for node `id`, its percent label updated alongside.
@@ -463,7 +484,7 @@ fn build_panel(
 
   // Output.
   let col = ui::vbox(space(6.0));
-  let (head, out_pct) = section_head("Saída");
+  let (head, out_pct) = section_head("Saída", out_id, |m| if m { "\u{eee8}" } else { "\u{f028}" }, ("Silenciar saída", "Ativar saída"));
   col.append(&head);
   if let Some(id) = out_id {
     col.append(&volume_row(id, 1.0, &out_pct));
@@ -477,7 +498,12 @@ fn build_panel(
   if !sources.is_empty() {
     body.append(&ui::separator());
     let col = ui::vbox(space(6.0));
-    let (head, in_pct) = section_head("Entrada");
+    let (head, in_pct) = section_head(
+      "Entrada",
+      snap.source().map(|s| s.id),
+      |m| if m { "\u{f036d}" } else { "\u{f036c}" },
+      ("Silenciar microfone", "Ativar microfone"),
+    );
     col.append(&head);
     if let Some(src) = snap.source() {
       col.append(&volume_row(src.id, 1.0, &in_pct));
