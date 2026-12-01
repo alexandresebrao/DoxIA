@@ -193,6 +193,18 @@ if ! omarchy-done check doxia-voxtype; then
     echo "  Voxtype setup failed; the next Atualizar will retry."
   fi
 fi
+# Where Ditado stays, the release install-voxtype pins replaces an older one;
+# the daemon restarts on the new binary.
+if omarchy-pkg-present voxtype; then
+  voxtype_before=$(rpm -q voxtype)
+  if sudo bash "$OMARCHY_PATH/fedora/doxia/install-voxtype" --rpm; then
+    if [[ $(rpm -q voxtype) != "$voxtype_before" ]]; then
+      systemctl --user try-restart voxtype.service || true
+    fi
+  else
+    echo "  Voxtype was not updated; the next Atualizar will retry."
+  fi
+fi
 
 echo "==> Run on every Atualizar (omarchy-update's post-update hook)"
 bash "$OMARCHY_PATH/fedora/doxia/install-update-hook"

@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# Voxtype dictation ready out of the box: the RPM from the latest upstream release
-# (Fedora has no package), the DoxIA config (Portuguese, F9 push-to-talk), the
+# Voxtype dictation ready out of the box: the RPM from the upstream release pinned
+# below (Fedora has no package), the DoxIA config (Portuguese, F9 push-to-talk), the
 # Whisper model and the user service. What omarchy-voxtype-install does after its
 # confirmation, without the questions, so the ISO and Atualizar can run it.
 # Every step is skipped when already done, so a hand-tuned config survives.
@@ -11,12 +11,27 @@
 
 set -euo pipefail
 
+# The upstream release this installs, pinned so an update (2.0 drops ONNX
+# Runtime) only lands after it has been checked. Older installs are upgraded.
+version=1.3.2
+
 install_rpm() {
-  rpm -q voxtype &>/dev/null && return 0
-  local release_url version
-  release_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/peteonrails/voxtype/releases/latest)
-  version=${release_url##*/v}
+  local installed
+  if rpm -q voxtype &>/dev/null; then
+    installed=$(rpm -q --qf '%{VERSION}' voxtype)
+    if (( $(rpm --eval "%{lua:print(rpm.vercmp('$installed', '$version'))}") >= 0 )); then
+      return 0
+    fi
+  fi
+  # `voxtype setup gpu` (omarchy-voxtype-install, on Vulkan hardware) links
+  # /usr/bin/voxtype to the build it picked, and the package's wrapper replaces
+  # that link: put it back, or dictation silently falls back to the CPU.
+  local link
+  link=$(readlink /usr/bin/voxtype 2>/dev/null || true)
   dnf install -y "https://github.com/peteonrails/voxtype/releases/download/v$version/voxtype-$version-1.x86_64.rpm"
+  if [[ -n $link && -x $link ]]; then
+    ln -sfn "$link" /usr/bin/voxtype
+  fi
 }
 
 if [[ ${1:-} == "--rpm" ]]; then
