@@ -1,7 +1,7 @@
 %global forgeurl https://github.com/mangowm/mango
 
 Name:           mangowm
-Version:        0.18.6
+Version:        0.19.7
 Release:        1.doxia1%{?dist}
 Summary:        Practical and powerful Wayland compositor built on dwl
 
@@ -29,6 +29,7 @@ BuildRequires:  pcre2-devel
 BuildRequires:  scenefx-devel
 BuildRequires:  cjson-devel
 BuildRequires:  pango-devel
+BuildRequires:  pkgconfig(glesv2)
 BuildRequires:  systemd-rpm-macros
 
 # scenefx is the DoxIA build, from this repository's releases
@@ -63,6 +64,10 @@ Mango is a modern, lightweight, high-performance tiling Wayland compositor built
 %{_userunitdir}/mango-session.target
 
 %changelog
+* Tue Dec 01 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 0.19.7-1.doxia1
+- Update to upstream version 0.19.7, keeping mango-dmabuf-null.patch
+- BuildRequires pkgconfig(glesv2), new in 0.19
+
 * Mon Nov 23 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 0.18.6-1.doxia1
 - Update to upstream version 0.18.6, keeping mango-dmabuf-null.patch
 
