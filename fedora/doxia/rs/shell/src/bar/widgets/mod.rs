@@ -5,6 +5,7 @@ mod agents;
 mod audio;
 mod bluetooth;
 mod calendar;
+mod calendar_events;
 pub mod clock;
 mod doxia;
 mod fortivpn;

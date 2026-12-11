@@ -4,14 +4,18 @@
 // and the month stepper. Chevrons, the wheel, the arrows (and h/j/k/l, [ ],
 // { }) step months and years; t or Enter goes back to today; "W", or the
 // grid's W heading, flips the week between Monday and Sunday starts.
+// Under it, the DoxMail events (calendar_events.rs): dots on the days that
+// have some, and the list of the picked day (today until a day is clicked).
 
 use super::super::config::{self, setting};
 use super::super::panel::Panel;
 use super::super::widget::{self, Slot};
 use super::super::Ctx;
+use super::calendar_events::{self as events, Event};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::gdk;
+use gtk::gio;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -123,6 +127,15 @@ pub struct Calendar {
   editing: Cell<bool>,
   body: gtk::Box,
   ctx_style: doxia_theme::BarStyle,
+  // The day whose events are listed.
+  selected: Cell<(i32, i32, i32)>,
+  // The last answer for a grid's range (first day, day after the last), and
+  // whether it came since the panel opened; None while none came yet.
+  events: RefCell<Option<((i32, i32, i32), (i32, i32, i32), Vec<Event>)>>,
+  fresh: Cell<bool>,
+  fetching: RefCell<Option<((i32, i32, i32), (i32, i32, i32))>>,
+  // No evolution-data-server (or the helper failed): no agenda at all.
+  unavailable: Cell<bool>,
 }
 
 fn today() -> (i32, i32, i32) {
@@ -151,6 +164,11 @@ impl Calendar {
       editing: Cell::new(false),
       body,
       ctx_style: ctx.style.clone(),
+      selected: Cell::new(today()),
+      events: RefCell::new(None),
+      fresh: Cell::new(false),
+      fetching: RefCell::new(None),
+      unavailable: Cell::new(false),
     });
     let weak = Rc::downgrade(&me);
     me.panel.connect_open(move || {
@@ -158,6 +176,8 @@ impl Calendar {
         me.editing.set(false);
         let t = today();
         me.view.set((t.0, t.1));
+        me.selected.set(t);
+        me.fresh.set(false);
         me.render();
       }
     });
@@ -203,16 +223,77 @@ impl Calendar {
     config::update_entry(&written);
   }
 
+  // The list follows the month: today in its own, the 1st in any other.
   fn move_month(self: &Rc<Self>, delta: i32) {
     let (y, m) = self.view.get();
-    self.view.set(step_month(y, m, delta));
+    let (ny, nm) = step_month(y, m, delta);
+    self.view.set((ny, nm));
+    let t = today();
+    self.selected.set(if (ny, nm) == (t.0, t.1) { t } else { (ny, nm, 1) });
     self.render();
   }
 
   fn go_today(self: &Rc<Self>) {
     let t = today();
     self.view.set((t.0, t.1));
+    self.selected.set(t);
     self.render();
+  }
+
+  fn select(self: &Rc<Self>, day: (i32, i32, i32)) {
+    self.selected.set(day);
+    if (day.0, day.1) != self.view.get() {
+      self.view.set((day.0, day.1));
+    }
+    self.render();
+  }
+
+  // Asks the helper for the grid's range unless that answer is in (since the
+  // panel opened) or on its way; the answer renders the panel again.
+  fn ensure_events(self: &Rc<Self>, first: (i32, i32, i32), after: (i32, i32, i32)) {
+    let cached = self.events.borrow().as_ref().is_some_and(|(f, a, _)| (*f, *a) == (first, after));
+    if (cached && self.fresh.get()) || *self.fetching.borrow() == Some((first, after)) {
+      return;
+    }
+    *self.fetching.borrow_mut() = Some((first, after));
+    let script = format!("{}/bin/omarchy-calendar-events", std::env::var("OMARCHY_PATH").unwrap_or_default());
+    let day = |(y, m, d): (i32, i32, i32)| format!("{y:04}-{m:02}-{d:02}");
+    let args = [script, day(first), day(after)];
+    let argv: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+    let weak = Rc::downgrade(self);
+    let child = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE);
+    glib::spawn_future_local(async move {
+      let answer = match child {
+        Ok(p) => {
+          let out = p.communicate_utf8_future(None).await.ok().and_then(|(o, _)| o).map(|o| o.to_string());
+          out.filter(|_| p.is_successful()).and_then(|o| events::parse(&o))
+        }
+        Err(_) => None,
+      };
+      let Some(me) = weak.upgrade() else { return };
+      if *me.fetching.borrow() != Some((first, after)) {
+        return;
+      }
+      *me.fetching.borrow_mut() = None;
+      me.unavailable.set(answer.is_none());
+      *me.events.borrow_mut() = Some((first, after, answer.unwrap_or_default()));
+      me.fresh.set(true);
+      if me.panel.is_open() && !me.editing.get() {
+        me.render();
+      }
+    });
+  }
+
+  // The events on a day, when the answer in hand covers the grid shown.
+  fn events_on(&self, range: ((i32, i32, i32), (i32, i32, i32)), day: (i32, i32, i32)) -> Option<Vec<Event>> {
+    let held = self.events.borrow();
+    let (f, a, list) = held.as_ref()?;
+    ((*f, *a) == range).then(|| events::on_day(list, day.0, day.1, day.2).into_iter().cloned().collect())
+  }
+
+  fn open_doxmail(&self) {
+    crate::run::argv(&["doxmail", "-c", "calendar"]);
+    self.close();
   }
 
   fn toggle_week_start(self: &Rc<Self>) {
@@ -431,7 +512,16 @@ impl Calendar {
       l.set_size_request(s.space(52.0), s.space(16.0));
       grid.attach(&l, 2 + i, 0, 1, 1);
     }
-    for (row, (week, days)) in month_grid(vy, vm, ws, t).into_iter().enumerate() {
+    let weeks = month_grid(vy, vm, ws, t);
+    let range = {
+      let first = &weeks[0].1[0];
+      let last = &weeks[5].1[6];
+      let after = date(last.year, last.month, last.day).add_days(1).unwrap();
+      ((first.year, first.month, first.day), (after.year(), after.month(), after.day_of_month()))
+    };
+    self.ensure_events(range.0, range.1);
+    let selected = self.selected.get();
+    for (row, (week, days)) in weeks.into_iter().enumerate() {
       let w = lbl(&week.to_string(), "calendar-week");
       w.set_size_request(s.space(32.0), s.space(34.0));
       grid.attach(&w, 0, row as i32 + 1, 1, 1);
@@ -445,9 +535,60 @@ impl Calendar {
         if day.today {
           class.push_str(" today");
         }
-        let l = lbl(&day.day.to_string(), &class);
-        l.set_size_request(s.space(52.0), s.space(34.0));
-        grid.attach(&l, 2 + col as i32, row as i32 + 1, 1, 1);
+        let key = (day.year, day.month, day.day);
+        if key == selected {
+          class.push_str(" selected");
+        }
+        let cell = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for c in class.split_whitespace() {
+          cell.add_css_class(c);
+        }
+        cell.set_size_request(s.space(52.0), s.space(34.0));
+        cell.set_cursor_from_name(Some("pointer"));
+        let number = gtk::Label::new(Some(&day.day.to_string()));
+        number.set_vexpand(true);
+        number.set_valign(gtk::Align::End);
+        cell.append(&number);
+        // Up to three dots, one per calendar with events that day.
+        let mut colors: Vec<Option<gdk::RGBA>> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        let on_day = self.events_on(range, key).unwrap_or_default();
+        for e in &on_day {
+          if !seen.contains(&e.calendar.as_str()) && colors.len() < 3 {
+            seen.push(&e.calendar);
+            colors.push(e.color);
+          }
+        }
+        let dots = gtk::DrawingArea::new();
+        dots.set_content_height(s.space(8.0));
+        let (dot, gap) = (s.space(4.0) as f64, s.space(3.0) as f64);
+        let dim = !day.in_month;
+        dots.set_draw_func(move |w, cr, width, height| {
+          let n = colors.len() as f64;
+          let x0 = (width as f64 - n * dot - (n - 1.0).max(0.0) * gap) / 2.0;
+          let fg = w.color();
+          for (i, c) in colors.iter().enumerate() {
+            let c = c.unwrap_or(fg);
+            let alpha = c.alpha() as f64 * if dim { 0.45 } else { 1.0 };
+            cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, alpha);
+            cr.arc(x0 + i as f64 * (dot + gap) + dot / 2.0, height as f64 / 2.0, dot / 2.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+          }
+        });
+        cell.append(&dots);
+        if !on_day.is_empty() {
+          cell.set_tooltip_text(Some(&match on_day.len() {
+            1 => "1 evento".to_string(),
+            n => format!("{n} eventos"),
+          }));
+        }
+        let weak = Rc::downgrade(self);
+        widget::on_press(&cell, move |_| {
+          if let Some(me) = weak.upgrade() {
+            me.select(key);
+          }
+        });
+        grid.attach(&cell, 2 + col as i32, row as i32 + 1, 1, 1);
       }
     }
     let weak = Rc::downgrade(self);
@@ -484,7 +625,122 @@ impl Calendar {
     nav.set_center_widget(Some(&ml));
     nav.set_end_widget(Some(&chevron("󰅂", "Next month", 1)));
     self.body.append(&nav);
+    self.render_agenda(range, selected);
     self.panel.relayout();
+  }
+
+  // The picked day's events, under the stepper.
+  fn render_agenda(self: &Rc<Self>, range: ((i32, i32, i32), (i32, i32, i32)), day: (i32, i32, i32)) {
+    if self.unavailable.get() {
+      return;
+    }
+    let s = &self.ctx_style;
+    let agenda = gtk::Box::new(gtk::Orientation::Vertical, s.space(2.0));
+    agenda.add_css_class("calendar-agenda");
+    agenda.set_margin_top(s.space(10.0));
+    agenda.set_margin_start(s.space(8.0));
+    agenda.set_margin_end(s.space(8.0));
+
+    let head = gtk::CenterBox::new();
+    let title = if day == today() {
+      "HOJE".to_string()
+    } else {
+      super::clock::qt_format(&date(day.0, day.1, day.2), "dddd, d 'de' MMMM").to_uppercase()
+    };
+    let caption = lbl(&title, "calendar-caption");
+    caption.set_halign(gtk::Align::Start);
+    head.set_start_widget(Some(&caption));
+    let open = lbl("󰃭", "panel-action");
+    open.set_tooltip_text(Some("Abrir a agenda no DoxMail"));
+    open.set_cursor_from_name(Some("pointer"));
+    let weak = Rc::downgrade(self);
+    widget::on_press(&open, move |_| {
+      if let Some(me) = weak.upgrade() {
+        me.open_doxmail();
+      }
+    });
+    head.set_end_widget(Some(&open));
+    agenda.append(&head);
+
+    let Some(list) = self.events_on(range, day) else {
+      let wait = lbl("Carregando…", "calendar-empty");
+      wait.set_halign(gtk::Align::Start);
+      agenda.append(&wait);
+      self.body.append(&agenda);
+      return;
+    };
+    if list.is_empty() {
+      let none = lbl("Nenhum evento", "calendar-empty");
+      none.set_halign(gtk::Align::Start);
+      agenda.append(&none);
+      self.body.append(&agenda);
+      return;
+    }
+
+    let rows = gtk::Box::new(gtk::Orientation::Vertical, s.space(2.0));
+    let (from, to) = events::day_bounds(day.0, day.1, day.2);
+    let now = glib::DateTime::now_local().map(|t| t.to_unix()).unwrap_or(0);
+    for e in &list {
+      let row = gtk::Box::new(gtk::Orientation::Horizontal, s.space(10.0));
+      row.add_css_class("panel-row");
+      row.add_css_class("calendar-event");
+      if if e.end > e.start { e.end <= now } else { e.start < now } {
+        row.add_css_class("past");
+      }
+      row.set_cursor_from_name(Some("pointer"));
+      let tip = if e.calendar.is_empty() { "Abrir no DoxMail".to_string() } else { format!("{} · abrir no DoxMail", e.calendar) };
+      row.set_tooltip_text(Some(&tip));
+
+      let stripe = gtk::DrawingArea::new();
+      stripe.set_content_width(s.space(4.0));
+      stripe.set_valign(gtk::Align::Fill);
+      let color = e.color;
+      let round = s.radius > 0.0;
+      stripe.set_draw_func(move |w, cr, width, height| {
+        let c = color.unwrap_or_else(|| w.color());
+        let r = if round { width as f64 / 2.0 } else { 0.0 };
+        widget::rounded(cr, 0.0, 0.0, width as f64, height as f64, r);
+        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+        let _ = cr.fill();
+      });
+      row.append(&stripe);
+
+      let when = lbl(&events::time_text(e, from, to), "calendar-event-time");
+      when.set_xalign(0.0);
+      when.set_valign(gtk::Align::Start);
+      when.set_size_request(s.space(96.0), -1);
+      row.append(&when);
+
+      let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+      text.set_hexpand(true);
+      let summary = if e.summary.is_empty() { "(sem título)" } else { &e.summary };
+      let name = lbl(summary, "calendar-event-title");
+      name.set_xalign(0.0);
+      name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+      text.append(&name);
+      if !e.location.is_empty() {
+        let place = lbl(&e.location, "calendar-event-place");
+        place.set_xalign(0.0);
+        place.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.append(&place);
+      }
+      row.append(&text);
+
+      let weak = Rc::downgrade(self);
+      widget::on_press(&row, move |_| {
+        if let Some(me) = weak.upgrade() {
+          me.open_doxmail();
+        }
+      });
+      rows.append(&row);
+    }
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroll.set_propagate_natural_height(true);
+    scroll.set_max_content_height(s.space(232.0));
+    scroll.set_child(Some(&rows));
+    agenda.append(&scroll);
+    self.body.append(&agenda);
   }
 }
 

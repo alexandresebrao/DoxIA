@@ -226,6 +226,13 @@ window.panel-window { background: transparent; }
 .calendar-day.weekend { color: alpha($POPUP_TEXT, 0.69); }
 .calendar-day.outside { color: alpha($POPUP_TEXT, 0.45); }
 .calendar-day.today { font-weight: bold; border-color: $NORMAL_BORDER; }
+.calendar-day:hover { background: $HOVER_FILL; }
+.calendar-day.selected { background: $SELECTED_FILL; }
+.calendar-empty { font-size: $FS_SMALL; color: alpha($POPUP_TEXT, 0.5); padding: 4px 6px; }
+.calendar-event-time { font-size: $FS_SMALL; color: alpha($POPUP_TEXT, 0.71); padding-top: 1px; }
+.calendar-event-title { font-size: $FS_BODY; }
+.calendar-event-place { font-size: $FS_SMALL; color: alpha($POPUP_TEXT, 0.5); }
+.calendar-event.past { opacity: 0.5; }
 .calendar-month { font-size: $FS_BODY; letter-spacing: 1px; color: alpha($POPUP_TEXT, 0.71); }
 .bar-button.caption label { font-size: $FS_CAPTION; }
 .bar-button.staged label { color: $WARN; }

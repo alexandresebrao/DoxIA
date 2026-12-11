@@ -1,0 +1,124 @@
+#!/usr/bin/python3
+
+# omarchy:summary=List the DoxMail calendar events between two dates, as JSON
+# omarchy:args=<first-day YYYY-MM-DD> <day-after-last YYYY-MM-DD>
+# omarchy:hidden=true
+
+"""The clock's calendar (doxia-shell) runs this for the month it shows.
+
+The events come from evolution-data-server, where DoxMail keeps its calendars
+(local, CalDAV, Google, Exchange...): every calendar ticked in DoxMail, with
+recurrences expanded by libecal. Prints one JSON array sorted by start:
+
+  [{"start": "2026-12-11T09:00:00-03:00", "end": "...", "allDay": false,
+    "summary": "...", "location": "...", "calendar": "...", "color": "#62a0ea",
+    "uid": "...", "source": "<source uid>"}]
+
+All-day events carry plain dates ("2026-12-11") and an exclusive end. A
+calendar that can't be opened (offline account, broken source) is skipped, so
+one bad account doesn't hide the others.
+"""
+
+import datetime
+import json
+import sys
+
+import gi
+
+gi.require_version("ECal", "2.0")
+gi.require_version("EDataServer", "1.2")
+gi.require_version("ICalGLib", "3.0")
+from gi.repository import ECal, EDataServer, GLib, ICalGLib  # noqa: E402
+
+CONNECT_TIMEOUT = 5  # seconds to wait for a calendar's backend
+
+
+def parse_day(text):
+  return datetime.date.fromisoformat(text)
+
+
+def local_timet(day):
+  return int(datetime.datetime.combine(day, datetime.time()).timestamp())
+
+
+def text(value):
+  return value.strip() if isinstance(value, str) else ""
+
+
+def occurrence(icomp, start, end, local):
+  if start.is_date():
+    first = datetime.date(start.get_year(), start.get_month(), start.get_day())
+    if end is None or end.is_null_time():
+      last = first + datetime.timedelta(days=1)
+    else:
+      last = datetime.date(end.get_year(), end.get_month(), end.get_day())
+      if last <= first:
+        last = first + datetime.timedelta(days=1)
+    return first.isoformat(), last.isoformat(), True
+
+  def stamp(t):
+    zone = t.get_timezone() or local
+    when = ICalGLib.Time.as_timet_with_zone(t, zone)
+    return datetime.datetime.fromtimestamp(when).astimezone()
+
+  begin = stamp(start)
+  finish = stamp(end) if end is not None and not end.is_null_time() else begin
+  return begin.isoformat(), finish.isoformat(), False
+
+
+def main(argv):
+  if len(argv) != 3:
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+  try:
+    first, after = parse_day(argv[1]), parse_day(argv[2])
+  except ValueError:
+    print("dates are YYYY-MM-DD", file=sys.stderr)
+    return 2
+  start_t, end_t = local_timet(first), local_timet(after)
+  local = ECal.util_get_system_timezone() or ICalGLib.Timezone.get_utc_timezone()
+
+  registry = EDataServer.SourceRegistry.new_sync(None)
+  events = []
+  for source in registry.list_enabled(EDataServer.SOURCE_EXTENSION_CALENDAR):
+    selectable = source.get_extension(EDataServer.SOURCE_EXTENSION_CALENDAR)
+    if not selectable.get_selected():
+      continue
+    try:
+      client = ECal.Client.connect_sync(source, ECal.ClientSourceType.EVENTS, CONNECT_TIMEOUT, None)
+    except GLib.Error as error:
+      print(f"{source.get_display_name()}: {error.message}", file=sys.stderr)
+      continue
+    client.set_default_timezone(local)
+    calendar = source.get_display_name() or ""
+    color = selectable.get_color() or ""
+
+    def collect(icomp, instance_start, instance_end, *_):
+      begin, finish, all_day = occurrence(icomp, instance_start, instance_end, local)
+      events.append({
+        "start": begin,
+        "end": finish,
+        "allDay": all_day,
+        "summary": text(icomp.get_summary()),
+        "location": text(icomp.get_location()),
+        "calendar": calendar,
+        "color": color,
+        "uid": icomp.get_uid() or "",
+        "source": source.get_uid(),
+      })
+      return True
+
+    try:
+      client.generate_instances_sync(start_t, end_t, None, collect)
+    except GLib.Error as error:
+      print(f"{calendar}: {error.message}", file=sys.stderr)
+
+  # All-day first on a day, then by time; a date sorts before its datetimes.
+  events.sort(key=lambda e: (e["start"][:10], not e["allDay"], e["start"], e["summary"].lower()))
+  json.dump(events, sys.stdout, ensure_ascii=False)
+  sys.stdout.write("\n")
+  return 0
+
+
+if __name__ == "__main__":
+  sys.exit(main(sys.argv))
