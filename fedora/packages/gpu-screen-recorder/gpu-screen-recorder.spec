@@ -1,8 +1,8 @@
 # dec05eba publishes snapshots, not tags: r<commits>.<hash> of the release.
-%global snapshot r1564.663efa8
+%global snapshot r1566.b8633f7
 
 Name:           gpu-screen-recorder
-Version:        6.2.1
+Version:        6.2.2
 Release:        1.doxia1%{?dist}
 Summary:        A shadowplay-like screen recorder for Linux. The fastest screen recorder for Linux.
 # The brycensranch/gpu-screen-recorder-git COPR's epoch, which installs from it
@@ -78,6 +78,9 @@ setcap cap_sys_admin+ep %{_bindir}/gsr-kms-server
 
 
 %changelog
+* Fri Dec 11 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 2:6.2.2-1.doxia1
+- Update to 6.2.2 (snapshot r1566.b8633f7)
+
 * Tue Dec 01 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 2:6.2.1-1.doxia1
 - Update to 6.2.1 (snapshot r1564.663efa8)
 - Package the licenses meson now installs
