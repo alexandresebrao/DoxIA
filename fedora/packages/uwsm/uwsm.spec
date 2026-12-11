@@ -1,5 +1,5 @@
 Name:           uwsm
-Version:        0.27.2
+Version:        0.27.3
 Release:        1.doxia1%{?dist}
 Summary:        Universal Wayland Session Manager
 
@@ -81,6 +81,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
 %{_userpresetdir}/80-fumon.preset
 
 %changelog
+* Fri Dec 11 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 0.27.3-1.doxia1
+- Upstream 0.27.3: __LOAD_PROFILE__ logic fix (upstream #232), signal-handler fixes
+
 * Fri Nov 13 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 0.27.2-1.doxia1
 - Upstream 0.27.2: double-fork systemctl (upstream #229)
 
