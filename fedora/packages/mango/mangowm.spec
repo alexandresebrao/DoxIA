@@ -1,7 +1,7 @@
 %global forgeurl https://github.com/mangowm/mango
 
 Name:           mangowm
-Version:        0.19.7
+Version:        0.19.14
 Release:        1.doxia1%{?dist}
 Summary:        Practical and powerful Wayland compositor built on dwl
 
@@ -64,6 +64,9 @@ Mango is a modern, lightweight, high-performance tiling Wayland compositor built
 %{_userunitdir}/mango-session.target
 
 %changelog
+* Fri Dec 11 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 0.19.14-1.doxia1
+- Update to upstream version 0.19.14, keeping mango-dmabuf-null.patch
+
 * Tue Dec 01 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 0.19.7-1.doxia1
 - Update to upstream version 0.19.7, keeping mango-dmabuf-null.patch
 - BuildRequires pkgconfig(glesv2), new in 0.19
