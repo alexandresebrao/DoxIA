@@ -295,8 +295,20 @@ impl Window {
       s.prefs_tab = prefs_tab;
       s.rendered.clear();
     }
+    let opening = !self.window.is_visible();
     self.reload_theme(true);
     self.reload_files();
+    // Opening on a run that went fine and asks for nothing (the background
+    // Flatpak update, say) starts on the home view: only a failure or a
+    // pending reboot is worth a result page. The shell already notified it.
+    if opening && !self.running() {
+      let quiet = self.state.borrow().last.as_ref().is_some_and(|l| {
+        model::text(l, "result") == "ok" && model::text(l, "reboot").is_empty()
+      });
+      if quiet {
+        self.mark_seen();
+      }
+    }
     self.load_prefs();
     let stale = {
       let s = self.state.borrow();
