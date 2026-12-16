@@ -4,8 +4,8 @@
 %global liftoff_ver 0.5.0
 
 Name:           wlroots
-Version:        0.20.2
-Release:        2%{?dist}.doxia1
+Version:        0.20.3
+Release:        1%{?dist}.doxia1
 Summary:        A modular Wayland compositor library
 
 %global tag     %{gsub %{version} ~ -}
@@ -145,6 +145,9 @@ install -pm0644 -D '%{SOURCE3}' '%{buildroot}/%{_pkgdocdir}/examples/meson.build
 
 
 %changelog
+* Wed Dec 16 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 0.20.3-1.doxia1
+- Update to upstream 0.20.3 ahead of Fedora, keeping the vmwgfx patch
+
 * Mon Nov 23 2026 Alexandre Sebrão <xandizitxu@hotmail.com> - 0.20.2-2.doxia1
 - Rebase on Fedora's 0.20.2-2 (F45 mass rebuild), keeping the vmwgfx patch
 
