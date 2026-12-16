@@ -308,6 +308,7 @@ pub fn build(ctx: &Rc<Ctx>, entry: &Value) -> gtk::Widget {
   art.set_margin_end(space(2.0));
   art_frame.add_overlay(&art);
   body.append(&art_frame);
+  let art = Art::new(art, art_size);
   let info = ui::vbox(space(2.0));
   let title = ui::label("", "media-title");
   let artist = ui::label("", "media-artist");
@@ -391,7 +392,6 @@ pub fn build(ctx: &Rc<Ctx>, entry: &Value) -> gtk::Widget {
   panel.content.append(&body);
 
   // ---- Painting from the player's state.
-  let art_url = Rc::new(RefCell::new(String::new()));
   // Picking another player repaints: paint, reached from its own rows.
   let repaint: Rc<RefCell<std::rc::Weak<dyn Fn()>>> = Rc::new(RefCell::new(std::rc::Weak::<Box<dyn Fn()>>::new() as std::rc::Weak<dyn Fn()>));
   let paint: Rc<dyn Fn()> = {
@@ -399,7 +399,7 @@ pub fn build(ctx: &Rc<Ctx>, entry: &Value) -> gtk::Widget {
     let media = media.clone();
     let (glyph, text, marquee, row, panel_w) = (glyph.clone(), text.clone(), marquee.clone(), row.clone(), Rc::downgrade(&panel));
     let running_since = running_since.clone();
-    let (title, artist, album, total, art, art_url) = (title.clone(), artist.clone(), album.clone(), total.clone(), art.clone(), art_url.clone());
+    let (title, artist, album, total, art) = (title.clone(), artist.clone(), album.clone(), total.clone(), art.clone());
     let (shuffle, prev, play, next, repeat) = (shuffle.clone(), prev.clone(), play.clone(), next.clone(), repeat.clone());
     let (progress, progress_box, volume, vol_icon, vol_text, volume_row) = (progress.clone(), progress_box.clone(), volume.clone(), vol_icon.clone(), vol_text.clone(), volume_row.clone());
     let (source, open_app, others) = (source.clone(), open_app.clone(), others.clone());
@@ -452,11 +452,7 @@ pub fn build(ctx: &Rc<Ctx>, entry: &Value) -> gtk::Widget {
       let length = player.as_ref().map(|p| p.length()).unwrap_or(0.0);
       progress_box.set_opacity(if length > 0.0 { 1.0 } else { 0.0 });
       total.set_text(&format_time(length));
-      let url = player.as_ref().map(|p| p.art_url()).unwrap_or_default();
-      if *art_url.borrow() != url {
-        *art_url.borrow_mut() = url.clone();
-        load_art(&art, &url, art_size);
-      }
+      art.show(&player.as_ref().map(|p| p.art_url()).unwrap_or_default());
       let can = |w: &str| player.as_ref().is_some_and(|p| p.can(w));
       play.set_text(if playing { PAUSE } else { PLAY });
       play.set_tooltip_text(Some(if playing { "Pausar" } else { "Tocar" }));
@@ -569,10 +565,11 @@ pub fn build(ctx: &Rc<Ctx>, entry: &Value) -> gtk::Widget {
     }
   };
   {
-    let (tick, panel_w, p) = (tick.clone(), Rc::downgrade(&panel), paint.clone());
+    let (tick, panel_w, p, art) = (tick.clone(), Rc::downgrade(&panel), paint.clone(), art.clone());
     panel.connect_open(move || {
       tick();
       p();
+      art.retry();
       let (tick, panel_w) = (tick.clone(), panel_w.clone());
       glib::timeout_add_local(Duration::from_millis(500), move || {
         if !panel_w.upgrade().is_some_and(|p| p.is_open()) {
@@ -685,19 +682,131 @@ pub fn build(ctx: &Rc<Ctx>, entry: &Value) -> gtk::Widget {
   slot.widget.clone().upcast()
 }
 
-fn load_art(picture: &gtk::Picture, url: &str, size: i32) {
-  picture.set_paintable(None::<&gdk::Paintable>);
-  if url.is_empty() {
+// The album art. Players give http(s) addresses (Spotify) or files. gvfs's
+// http backend, which read them before, has no timeout and fails now and
+// then, and nothing tried again: the panel went without art until the next
+// track. Now curl fetches them, with a timeout, into a cache; a failed load
+// tries again a few times while its track still shows, and once more when
+// the panel opens; a load finishing for a track no longer shown (skipping
+// fast) is dropped instead of covering the right art.
+struct Art {
+  picture: gtk::Picture,
+  size: i32,
+  url: RefCell<String>,
+  // Bumped on every new load: older ones see it and give up.
+  generation: Cell<u64>,
+  loaded: Cell<bool>,
+  busy: Cell<bool>,
+}
+
+impl Art {
+  fn new(picture: gtk::Picture, size: i32) -> Rc<Self> {
+    Rc::new(Art { picture, size, url: RefCell::default(), generation: Cell::new(0), loaded: Cell::new(false), busy: Cell::new(false) })
+  }
+
+  fn show(self: &Rc<Self>, url: &str) {
+    if *self.url.borrow() == url {
+      return;
+    }
+    *self.url.borrow_mut() = url.to_string();
+    self.picture.set_paintable(None::<&gdk::Paintable>);
+    self.loaded.set(false);
+    self.load();
+  }
+
+  // The current art again, if it failed.
+  fn retry(self: &Rc<Self>) {
+    if !self.loaded.get() && !self.busy.get() {
+      self.load();
+    }
+  }
+
+  fn load(self: &Rc<Self>) {
+    let generation = self.generation.get() + 1;
+    self.generation.set(generation);
+    let url = self.url.borrow().clone();
+    self.busy.set(!url.is_empty());
+    if url.is_empty() {
+      return;
+    }
+    let weak = Rc::downgrade(self);
+    glib::spawn_future_local(async move {
+      let current = |weak: &std::rc::Weak<Art>| weak.upgrade().filter(|a| a.generation.get() == generation);
+      for wait in [0, 2, 5, 15] {
+        glib::timeout_future(Duration::from_secs(wait)).await;
+        let Some(size) = current(&weak).map(|a| a.size) else { return };
+        let texture = art_texture(&url, size).await;
+        let Some(me) = current(&weak) else { return };
+        if let Some(t) = texture {
+          me.picture.set_paintable(Some(&t));
+          me.loaded.set(true);
+          me.busy.set(false);
+          return;
+        }
+      }
+      if let Some(me) = current(&weak) {
+        me.busy.set(false);
+      }
+    });
+  }
+}
+
+async fn art_texture(url: &str, size: i32) -> Option<gdk::Texture> {
+  let web = url.starts_with("https://") || url.starts_with("http://");
+  let file = if web { gio::File::for_path(fetch_art(url).await?) } else { gio::File::for_uri(url) };
+  let decoded = async {
+    let stream = file.read_future(glib::Priority::DEFAULT).await.ok()?;
+    Pixbuf::from_stream_at_scale_future(&stream, size * 2, size * 2, true).await.ok()
+  }
+  .await;
+  if decoded.is_none() && web {
+    // Not an image after all: fetched again next time.
+    let _ = file.delete_future(glib::Priority::DEFAULT).await;
+  }
+  Some(gdk::Texture::for_pixbuf(&decoded?))
+}
+
+// ~/.cache/doxia-shell/art, one file per address (Spotify's never change
+// what they point to), the newest 200 kept.
+const ART_CACHE_KEEP: usize = 200;
+
+async fn fetch_art(url: &str) -> Option<std::path::PathBuf> {
+  let dir = glib::user_cache_dir().join("doxia-shell").join("art");
+  let name = glib::compute_checksum_for_string(glib::ChecksumType::Sha1, url)?;
+  let path = dir.join(name.as_str());
+  if path.is_file() {
+    return Some(path);
+  }
+  std::fs::create_dir_all(&dir).ok()?;
+  let part = dir.join(format!("{name}.{}.part", glib::random_int()));
+  let part_s = part.to_str()?;
+  let ok = crate::watch::output(&[
+    "curl", "-fsSL", "--max-time", "10", "--max-filesize", "20M", "--proto", "=https,http", "--proto-redir", "=https,http", "-o", part_s, "--url", url,
+  ])
+  .await
+  .is_some();
+  if !ok || std::fs::rename(&part, &path).is_err() {
+    let _ = std::fs::remove_file(&part);
+    return None;
+  }
+  prune_art(&dir);
+  Some(path)
+}
+
+fn prune_art(dir: &std::path::Path) {
+  let Ok(entries) = std::fs::read_dir(dir) else { return };
+  let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+    .flatten()
+    .filter(|e| !e.file_name().to_string_lossy().ends_with(".part"))
+    .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+    .collect();
+  if files.len() <= ART_CACHE_KEEP {
     return;
   }
-  let (weak, file) = (picture.downgrade(), gio::File::for_uri(url));
-  glib::spawn_future_local(async move {
-    let Ok(stream) = file.read_future(glib::Priority::DEFAULT).await else { return };
-    let Ok(pixbuf) = Pixbuf::from_stream_at_scale_future(&stream, size * 2, size * 2, true).await else { return };
-    if let Some(p) = weak.upgrade() {
-      p.set_paintable(Some(&gdk::Texture::for_pixbuf(&pixbuf)));
-    }
-  });
+  files.sort_by(|a, b| b.0.cmp(&a.0));
+  for (_, p) in files.into_iter().skip(ART_CACHE_KEEP) {
+    let _ = std::fs::remove_file(p);
+  }
 }
 
 #[cfg(test)]
