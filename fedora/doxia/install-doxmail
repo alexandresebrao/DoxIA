@@ -13,9 +13,9 @@
 
 set -euo pipefail
 
-version=3.60.2-0.20261211gitf7fa91fd26
+version=3.60.2-0.20261216git0061db205e
 declare -A sha256s=(
-  [45]=bf203cdb67954704f1c259021f712262609a070ff4d6389bddb3ce681d7199da
+  [45]=2d8572432805d5c1813c5fa7f1294e279245cb5294ed14613e1fc2555c22ec86
 )
 fedora=$(rpm -E %fedora)
 sha256=${sha256s[$fedora]:-}
